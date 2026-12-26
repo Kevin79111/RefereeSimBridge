@@ -1,6 +1,8 @@
 # RefereeSimBridge
 
-裁判系统上位机模拟桥接模块：接收上位机通过 `SharedTopic` 下发的 `sim_robot_game_ref`（117 字节，`RefereeWire::RobotGameRefereePack`）与 `sim_sentry_ref`（310 字节，`RefereeWire::RefereePackWire`），转发发布到 `robot_game_ref` 与 `sentry_ref`，并可选同步底盘、发射与哨兵内部 Topic（`chassis_ref`、`launcher_ref`、`robot_game_internal`）。
+模拟桥接收上位机通过 `SharedTopic` 下发的 `sim_robot_game_ref`（117 字节，`Referee::RobotGameRefereePack`）与 `sim_sentry_ref`（310 字节，`Referee::SentryRefereePack`），分别原样转发到 `robot_game_ref` 与 `sentry_ref`，并可选同步 `chassis_ref` 和 `launcher_ref`。
+
+默认由 `SentryProtocol` 和自瞄共用 `robot_game_ref`。模拟复活判断时，血量取自 `sim_robot_game_ref`。仅当旧配置需要单独的 117 字节摘要时，才将 `internal_game_topic_name` 设为不同的名称。该独立摘要也会同步 `sim_sentry_ref` 中的共有字段。
 
 ## 1. 使用约束
 
@@ -23,7 +25,7 @@
           sentry_out_topic_name: "sentry_ref"
           chassis_out_topic_name: "chassis_ref"
           launcher_out_topic_name: "launcher_ref"
-          internal_game_topic_name: "robot_game_internal"
+          internal_game_topic_name: nullptr
           sync_internal_topics: true
           yield_to_real_referee: true
           default_power_buffer_j: 60

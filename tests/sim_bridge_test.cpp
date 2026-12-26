@@ -6,7 +6,6 @@
 
 #include "Referee.hpp"
 #include "RefereeSimBridge.hpp"
-#include "RefereeWire.hpp"
 #include "crc.hpp"
 #include "libxr_system.hpp"
 #include "message.hpp"
@@ -144,13 +143,14 @@ int main()
       .baudrate = 115200,
       .referee_chassis_tp_name = "chassis_ref",
       .referee_launcher_tp_name = "launcher_ref",
-      .referee_robot_game_tp_name = "robot_game_internal",
+      .referee_robot_game_tp_name = "robot_game_ref",
       .referee_radar_tp_name = "radar_ref",
       .thread_priority_uart = LibXR::Thread::Priority::MEDIUM,
   };
-  Referee ref(uart, REF_PARAM, "sentry_ref", "robot_game_ref");
+  Referee ref(uart, REF_PARAM, "sentry_ref");
 
   RefereeSimBridge bridge(&ref);
+  assert(LibXR::Topic::Find("robot_game_internal") == nullptr);
 
   // 模拟 decision_rx (SharedTopic) 的 Topic::Server(512)
   LibXR::Topic::Server decision_server(512U);
@@ -168,16 +168,14 @@ int main()
     size_t sentry_count = 0;
     size_t chassis_count = 0;
     size_t launcher_count = 0;
-    size_t internal_count = 0;
-    RefereeWire::RobotGameRefereePack autoaim{};
-    RefereeWire::RefereePackWire sentry{};
+    Referee::RobotGameRefereePack autoaim{};
+    Referee::SentryRefereePack sentry{};
     Referee::ChassisPack chassis{};
     Referee::LauncherPack launcher{};
-    Referee::RobotGameRefereePack internal_game{};
   } cap{};
 
   auto autoaim_cb = LibXR::Topic::Callback::Create(
-      [](bool, Capture* out, const RefereeWire::RobotGameRefereePack& data)
+      [](bool, Capture* out, const Referee::RobotGameRefereePack& data)
       {
         out->autoaim = data;
         ++out->autoaim_count;
@@ -186,7 +184,7 @@ int main()
   LibXR::Topic(LibXR::Topic::Find("robot_game_ref")).RegisterCallback(autoaim_cb);
 
   auto sentry_cb = LibXR::Topic::Callback::Create(
-      [](bool, Capture* out, const RefereeWire::RefereePackWire& data)
+      [](bool, Capture* out, const Referee::SentryRefereePack& data)
       {
         out->sentry = data;
         ++out->sentry_count;
@@ -212,17 +210,8 @@ int main()
       &cap);
   LibXR::Topic(LibXR::Topic::Find("launcher_ref")).RegisterCallback(launcher_cb);
 
-  auto internal_cb = LibXR::Topic::Callback::Create(
-      [](bool, Capture* out, const Referee::RobotGameRefereePack& data)
-      {
-        out->internal_game = data;
-        ++out->internal_count;
-      },
-      &cap);
-  LibXR::Topic(LibXR::Topic::Find("robot_game_internal")).RegisterCallback(internal_cb);
-
   // 1) 上位机通过 usb_otg_hs_cdc2 发送 sim_robot_game_ref (117B)
-  RefereeWire::RobotGameRefereePack sim_aim{};
+  Referee::RobotGameRefereePack sim_aim{};
   sim_aim.robot_status.robot_id = 7U;
   sim_aim.robot_status.robot_level = 2U;
   sim_aim.robot_status.remain_hp = 350U;
@@ -259,12 +248,11 @@ int main()
   assert(cap.launcher.ph.launcher_id1_17_heat == 75U);
   assert(cap.launcher.ld.bullet_speed == 23.5f);
   assert(cap.launcher.rb.cooling_acc == 15U);
-  assert(cap.internal_count == 1U);
-  assert(cap.internal_game.robot_status.remain_hp == 350U);
-  assert(cap.internal_game.game_status.game_progress == 4U);
+  assert(cap.autoaim.robot_status.remain_hp == 350U);
+  assert(cap.autoaim.game_status.game_progress == 4U);
 
   // 2) 上位机通过 usb_otg_hs_cdc2 发送 sim_sentry_ref (310B)
-  RefereeWire::RefereePackWire sim_sentry{};
+  Referee::SentryRefereePack sim_sentry{};
   sim_sentry.referee_alive = 1U;
   sim_sentry.game_progress = 4U;
   sim_sentry.stage_remain_time = 250U;
@@ -290,15 +278,14 @@ int main()
   assert(cap.sentry_count == 1U);
   assert(std::memcmp(&cap.sentry, &sim_sentry, sizeof(sim_sentry)) == 0);
   assert(bridge.GetSentryRxCount() == 1U);
-  assert(cap.internal_count == 2U);
-  assert(cap.internal_game.robot_status.robot_id == 7U);  // 保留此前同步的 robot_id
-  assert(cap.internal_game.robot_status.remain_hp == 310U);
-  assert(cap.internal_game.ally_base_hp == 4800U);
-  assert(cap.internal_game.enemy_base_hp == 4200U);
-  assert(cap.internal_game.outpost_r_hp == 1500U);
-  assert(cap.internal_game.outpost_b_hp == 900U);
-  assert(cap.internal_game.damage_difference == -120);
-  assert(cap.internal_game.sentry_pos.heavy_x == 8.5f);
+  assert(cap.autoaim_count == 1U);
+  assert(std::memcmp(&cap.autoaim, &sim_aim, sizeof(sim_aim)) == 0);
+  assert(cap.sentry.ally_base_hp == 4800U);
+  assert(cap.sentry.enemy_base_hp == 4200U);
+  assert(cap.sentry.outpost_r_hp == 1500U);
+  assert(cap.sentry.outpost_b_hp == 900U);
+  assert(cap.sentry.damage_difference == -120);
+  assert(cap.sentry.heavy_x == 8.5f);
   assert(cap.launcher_count == 2U);
   assert(cap.launcher.rs.shooter_heat_limit == 260U);
   assert(cap.launcher.ph.launcher_id1_17_heat == 90U);
@@ -331,6 +318,48 @@ int main()
   FeedPackedPacket(decision_server, "sim_sentry_ref", sim_sentry);
   assert(cap.sentry_count == 2U);
   assert(bridge.GetSentryRxCount() == 2U);
+
+  // Older products can use a separate summary name for their sentry subscriber.
+  const RefereeSimBridge::Param LEGACY = {
+      .sim_autoaim_topic_name = "legacy_sim_aim",
+      .sim_sentry_topic_name = "legacy_sim_sentry",
+      .autoaim_out_topic_name = "legacy_aim",
+      .sentry_out_topic_name = "legacy_sentry",
+      .chassis_out_topic_name = nullptr,
+      .launcher_out_topic_name = nullptr,
+      .internal_game_topic_name = "robot_game_internal",
+      .sync_internal_topics = true,
+      .yield_to_real_referee = true,
+      .default_power_buffer_j = 60,
+      .default_bullet_speed_limit = 25.0f,
+  };
+  RefereeSimBridge legacy(&ref, LEGACY);
+  Capture internal{};
+  auto internal_cb = LibXR::Topic::Callback::Create(
+      [](bool, Capture* out, const Referee::RobotGameRefereePack& data)
+      {
+        out->autoaim = data;
+        ++out->autoaim_count;
+      },
+      &internal);
+  LibXR::Topic(LibXR::Topic::Find("robot_game_internal")).RegisterCallback(internal_cb);
+  LibXR::Topic(LibXR::Topic::Find("legacy_sim_aim")).Publish(sim_aim);
+  assert(internal.autoaim_count == 1U);
+  assert(std::memcmp(&internal.autoaim, &sim_aim, sizeof(sim_aim)) == 0);
+  sim_sentry.exchanged_bullet_num = 2048U;
+  sim_sentry.exchanged_bullet_times = 16U;
+  sim_sentry.exchanged_blood_times = 12U;
+  LibXR::Topic(LibXR::Topic::Find("legacy_sim_sentry")).Publish(sim_sentry);
+  assert(internal.autoaim_count == 2U);
+  assert(internal.autoaim.robot_status.robot_id == 7U);
+  assert(internal.autoaim.robot_status.remain_hp == 310U);
+  assert(internal.autoaim.sentry_info.exchanged_bullet_num == 2047U);
+  assert(internal.autoaim.sentry_info.exchanged_bullet_times == 15U);
+  assert(internal.autoaim.sentry_info.exchanged_blood_times == 12U);
+  assert(internal.autoaim.red_base == 4800U);
+  assert(internal.autoaim.our_outpose == 1500U);
+  assert(internal.autoaim.sentry_pos.hero_x == 8.5f);
+  assert(internal.autoaim.shot_seq == 12U && internal.autoaim.hurt_seq == 3U);
 
   std::puts("RefereeSimBridge host tests passed");
   return 0;
