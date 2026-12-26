@@ -5,7 +5,7 @@
 module_description: 裁判系统上位机模拟桥接模块：接收上位机通过 SharedTopic 下发的模拟裁判 Topic，转发发布到 robot_game_ref 与 sentry_ref，并可选同步底盘、发射与哨兵内部 Topic / Host-simulated referee bridge Module that receives simulated referee Topics via SharedTopic, publishes to robot_game_ref and sentry_ref, and optionally syncs internal chassis, launcher and sentry Topics
 depends:
 - id: QDU-Robomaster/Referee
-  ref: same-or-dev
+  ref: 27referee
 === END MANIFEST === */
 // clang-format on
 
